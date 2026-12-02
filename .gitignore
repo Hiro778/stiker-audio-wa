@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+server/.auth/
+server/temp/
+client/public/ffmpeg/
+*.log
+.DS_Store

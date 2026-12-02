@@ -1,0 +1,83 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg-canvas: oklch(0.16 0.008 75);
+    --bg-panel: oklch(0.205 0.009 75);
+    --bg-inset: oklch(0.14 0.007 75);
+    --bg-elevated: oklch(0.25 0.011 75);
+    --border-line: oklch(0.30 0.012 75);
+    --border-strong: oklch(0.38 0.015 75);
+
+    --text-primary: oklch(0.95 0.008 80);
+    --text-secondary: oklch(0.75 0.012 78);
+    --text-muted: oklch(0.61 0.012 78);
+
+    --accent-amber: oklch(0.77 0.155 68);
+    --accent-amber-soft: oklch(0.27 0.045 68);
+    --accent-amber-ink: oklch(0.17 0.025 68);
+
+    --accent-jade: oklch(0.73 0.16 155);
+    --accent-jade-soft: oklch(0.25 0.045 155);
+    --accent-jade-ink: oklch(0.16 0.025 155);
+
+    --accent-coral: oklch(0.65 0.185 28);
+    --accent-coral-soft: oklch(0.25 0.055 28);
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+}
+
+.studio-panel {
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-line);
+}
+
+.studio-inset {
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-line);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.checker-stage {
+  background-color: var(--bg-inset);
+  background-image:
+    linear-gradient(45deg, oklch(0.21 0.008 75) 25%, transparent 25%),
+    linear-gradient(-45deg, oklch(0.21 0.008 75) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, oklch(0.21 0.008 75) 75%),
+    linear-gradient(-45deg, transparent 75%, oklch(0.21 0.008 75) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-canvas);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-line);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
