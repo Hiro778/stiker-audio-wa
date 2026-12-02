@@ -10,12 +10,12 @@ export const WORKSPACE_ROOT = path.resolve(SERVER_ROOT, '..');
 dotenv.config({ path: path.join(WORKSPACE_ROOT, '.env') });
 
 const EnvSchema = z.object({
+  HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
   MAX_UPLOAD_MB: z.coerce.number().positive().max(100).default(50),
-  MAX_STICKER_DURATION_SEC: z.coerce.number().positive().max(30).default(15),
-  MAX_FULL_MP4_SEC: z.coerce.number().positive().max(600).default(180),
-  DEFAULT_MAX_WEBP_KB: z.coerce.number().positive().max(4096).default(495),
+  MAX_STICKER_DURATION_SEC: z.coerce.number().positive().max(15).default(15),
+  DEFAULT_MAX_WEBP_KB: z.coerce.number().min(0).max(4096).default(495),
   TEMP_TTL_MINUTES: z.coerce.number().positive().max(1440).default(30),
 });
 

@@ -33,7 +33,7 @@ function readProtobufFields(buf: Uint8Array) {
   return fields;
 }
 
-describe('WAProto Sound Sticker hook & target helpers', () => {
+describe('WAProto Sound Sticker hook & strict JID target validation', () => {
   it('wraps StickerMessage + AudioMessage into tag 134 -> 1 -> 26 wire structure and passes plain messages unchanged', () => {
     installAudioStickerEncodeHook(proto);
     installAudioStickerEncodeHook(proto);
@@ -93,11 +93,11 @@ describe('WAProto Sound Sticker hook & target helpers', () => {
     expect(decodedAudio.seconds).toBe(4);
     expect(decodedAudio.ptt).toBe(false);
 
-    const plainBuf = proto.Message.encode({ conversation: 'halo sonic sticker' }).finish();
-    expect(proto.Message.decode(plainBuf).conversation).toBe('halo sonic sticker');
+    const plainBuf = proto.Message.encode({ conversation: 'halo lokal' }).finish();
+    expect(proto.Message.decode(plainBuf).conversation).toBe('halo lokal');
   });
 
-  it('normalizes phone, group, channel, and self targets cleanly', () => {
+  it('enforces distinct JID formats per targetType (self, contact, group, channel)', () => {
     expect(parseChannelInput('https://whatsapp.com/channel/0029VaAbCdEfGhIjKlMnOp?utm=1')).toEqual({
       type: 'invite',
       key: '0029VaAbCdEfGhIjKlMnOp',
@@ -109,15 +109,23 @@ describe('WAProto Sound Sticker hook & target helpers', () => {
     expect(parseChannelInput('invalid')).toBeNull();
 
     const selfJid = '6281234567890@s.whatsapp.net';
-    expect(normalizeTargetDescriptor({ selfJid })).toEqual({ jid: selfJid, targetType: 'self' });
-    expect(normalizeTargetDescriptor({ targetJid: '120363012345678901@g.us', selfJid })).toEqual({
+    expect(normalizeTargetDescriptor({ targetType: 'self', selfJid })).toEqual({ jid: selfJid, targetType: 'self' });
+    expect(normalizeTargetDescriptor({ targetType: 'group', targetJid: '120363012345678901@g.us' })).toEqual({
       jid: '120363012345678901@g.us',
       targetType: 'group',
     });
-    expect(normalizeTargetDescriptor({ targetPhone: '0811-2233-4455', selfJid })).toEqual({
+    expect(normalizeTargetDescriptor({ targetType: 'channel', targetJid: '120363999999999999@newsletter' })).toEqual({
+      jid: '120363999999999999@newsletter',
+      targetType: 'channel',
+    });
+    expect(normalizeTargetDescriptor({ targetType: 'contact', targetPhone: '0811-2233-4455' })).toEqual({
       jid: '6281122334455@s.whatsapp.net',
       targetType: 'contact',
     });
-    expect(() => normalizeTargetDescriptor({ targetPhone: '123', selfJid })).toThrow();
+
+    // Never conflate phone numbers, group JIDs, or channel JIDs
+    expect(() => normalizeTargetDescriptor({ targetType: 'group', targetJid: '6281122334455@s.whatsapp.net' })).toThrow();
+    expect(() => normalizeTargetDescriptor({ targetType: 'channel', targetJid: '120363012345678901@g.us' })).toThrow();
+    expect(() => normalizeTargetDescriptor({ targetType: 'contact', targetPhone: '123' })).toThrow();
   });
 });

@@ -4,15 +4,8 @@ import { AudioCard } from './components/AudioCard';
 import { Header } from './components/Header';
 import { ResultSendCard } from './components/ResultSendCard';
 import { VisualCard } from './components/VisualCard';
-import {
-  api,
-  apiUrl,
-  checkBackendAvailable,
-  getStoredBackendUrl,
-  setStoredBackendUrl,
-} from './lib/api';
+import { api } from './lib/api';
 import { createDemoStickerVisual, createDemoSynthAudio } from './lib/demoSample';
-import { normalizeWhatsAppPhone } from './lib/phone';
 import type {
   AudioConfig,
   ChannelInfo,
@@ -25,17 +18,21 @@ import type {
 } from './types/sonic';
 
 const DEFAULT_VISUAL: VisualConfig = {
+  stickerMode: 'auto',
   cropMode: 'contain',
   scale: 1,
   offsetX: 0,
   offsetY: 0,
-  backdrop: 'dark',
+  visualStartSec: 0,
+  durationSec: 5,
+  fps: 15,
+  maxKb: 495,
 };
 
 const DEFAULT_AUDIO: AudioConfig = {
   audioMode: 'full',
-  startTime: 0,
-  endTime: 3,
+  audioStartSec: 0,
+  audioEndSec: 5,
   volume: 1,
   useVideoAudio: false,
 };
@@ -50,9 +47,6 @@ const INITIAL_WA_STATE: WaPublicState = {
 };
 
 export function App() {
-  const [backendAvailable, setBackendAvailable] = useState(false);
-  const [backendUrlDraft, setBackendUrlDraft] = useState(() => getStoredBackendUrl());
-
   const [visualFile, setVisualFile] = useState<File | null>(null);
   const [visualObjectUrl, setVisualObjectUrl] = useState<string | null>(null);
   const [visualConfig, setVisualConfig] = useState<VisualConfig>(DEFAULT_VISUAL);
@@ -68,8 +62,7 @@ export function App() {
   const [groups, setGroups] = useState<GroupSummary[]>([]);
   const [resolvedChannel, setResolvedChannel] = useState<ChannelInfo | null>(null);
 
-  const [targetType, setTargetType] = useState<TargetType>('contact');
-  const [countryCode, setCountryCode] = useState('62');
+  const [targetType, setTargetType] = useState<TargetType | null>(null);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [selectedGroupJid, setSelectedGroupJid] = useState('');
   const [channelInput, setChannelInput] = useState('');
@@ -81,18 +74,13 @@ export function App() {
     setToasts((prev) => [...prev, { id, type, title, message }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5000);
+    }, 5500);
   }, []);
 
-  const connectBackendEvents = useCallback(async () => {
-    const ok = await checkBackendAvailable();
-    setBackendAvailable(ok);
-    if (!ok) {
-      setWaState(INITIAL_WA_STATE);
-      return null;
-    }
+  useEffect(() => {
     void api.getWaStatus().then(setWaState).catch(() => {});
-    const es = new EventSource(apiUrl('/api/events'));
+
+    const es = new EventSource('/api/events');
     es.addEventListener('state', (ev) => {
       try {
         setWaState(JSON.parse((ev as MessageEvent<string>).data) as WaPublicState);
@@ -100,21 +88,8 @@ export function App() {
         // Ignore malformed SSE event
       }
     });
-    return es;
+    return () => es.close();
   }, []);
-
-  useEffect(() => {
-    let es: EventSource | null = null;
-    let active = true;
-    void connectBackendEvents().then((stream) => {
-      if (!active && stream) stream.close();
-      else es = stream;
-    });
-    return () => {
-      active = false;
-      es?.close();
-    };
-  }, [connectBackendEvents]);
 
   useEffect(() => {
     if (!visualFile) {
@@ -132,23 +107,22 @@ export function App() {
 
   const runConvert = async (vFile: File, aFile: File | null, vCfg: VisualConfig, aCfg: AudioConfig) => {
     setIsConverting(true);
-    if (result) api.deleteJob(result);
+    if (result?.jobId) api.deleteJob(result.jobId);
     try {
-      const res = await api.convertStickerAndAudio({
+      const res = await api.convertSoundSticker({
         visualFile: vFile,
         audioFile: aFile,
         visualConfig: vCfg,
         audioConfig: aCfg,
-        preferBackend: backendAvailable,
       });
       setResult(res);
       pushToast(
         'success',
-        'Sound Sticker siap',
-        `WebP ${(res.webpSizeBytes / 1024).toFixed(0)} KB + Opus ${(res.audioSizeBytes / 1024).toFixed(0)} KB (${res.stickerDurationSec}s).`,
+        'Konversi berhasil',
+        `${res.isAnimated ? `Animasi ${res.fpsUsed}fps` : 'Stiker Diam'} · WebP ${(res.webpSizeBytes / 1024).toFixed(1)} KB + OGG ${(res.audioSizeBytes / 1024).toFixed(1)} KB`,
       );
     } catch (err) {
-      pushToast('error', 'Gagal memproses media', err instanceof Error ? err.message : undefined);
+      pushToast('error', 'Konversi gagal', err instanceof Error ? err.message : undefined);
     } finally {
       setIsConverting(false);
     }
@@ -158,19 +132,26 @@ export function App() {
     try {
       const demoVisual = await createDemoStickerVisual();
       const demoAudio = createDemoSynthAudio();
-      const nextAudio: AudioConfig = { audioMode: 'full', startTime: 0, endTime: 3.2, volume: 1, useVideoAudio: false };
+      const nextVisual: VisualConfig = { ...DEFAULT_VISUAL, stickerMode: 'static', durationSec: 3.5 };
+      const nextAudio: AudioConfig = {
+        audioMode: 'full',
+        audioStartSec: 0,
+        audioEndSec: 3.2,
+        volume: 1,
+        useVideoAudio: false,
+      };
       setVisualFile(demoVisual);
       setAudioFile(demoAudio);
-      setVisualConfig(DEFAULT_VISUAL);
+      setVisualConfig(nextVisual);
       setAudioConfig(nextAudio);
-      await runConvert(demoVisual, demoAudio, DEFAULT_VISUAL, nextAudio);
+      await runConvert(demoVisual, demoAudio, nextVisual, nextAudio);
     } catch (err) {
       pushToast('error', 'Gagal memuat contoh', err instanceof Error ? err.message : undefined);
     }
   };
 
   const handleReset = () => {
-    api.deleteJob(result);
+    if (result?.jobId) api.deleteJob(result.jobId);
     setVisualFile(null);
     setAudioFile(null);
     setVisualConfig(DEFAULT_VISUAL);
@@ -179,93 +160,40 @@ export function App() {
   };
 
   const handleSendSoundSticker = async () => {
-    if (!result) return;
+    if (!result || !targetType) return;
     setIsSending(true);
     try {
-      let targetPhone = '';
       let targetJid = '';
       let targetLabel = '';
 
-      if (targetType === 'contact') {
-        const phone = normalizeWhatsAppPhone(countryCode, phoneNumber);
-        if (!phone.valid) {
-          pushToast('error', 'Nomor tujuan tidak valid', 'Masukkan 8–15 digit nomor WhatsApp.');
-          return;
-        }
-        targetPhone = phone.digits;
-        targetLabel = phone.formatted;
-      } else if (targetType === 'group') {
+      if (targetType === 'group') {
         targetJid = selectedGroupJid;
         targetLabel = groups.find((g) => g.jid === selectedGroupJid)?.name || selectedGroupJid;
       } else if (targetType === 'channel') {
         targetJid = resolvedChannel?.jid || '';
         targetLabel = resolvedChannel?.name || targetJid;
+      } else if (targetType === 'contact') {
+        targetLabel = phoneNumber.trim();
       }
 
       const { record } = await api.sendSoundSticker({
         jobId: result.jobId,
-        targetPhone,
+        targetType,
+        targetPhone: targetType === 'contact' ? phoneNumber : '',
         targetJid,
         targetLabel,
       });
+
       pushToast(
         'success',
         'Sound Sticker terkirim!',
-        `Tujuan: ${record.isSelf ? 'Message Yourself' : record.targetLabel || record.targetJid}`,
+        `Tujuan: ${record.targetLabel} (ID: ${record.messageId})`,
       );
     } catch (err) {
-      pushToast('error', 'Gagal mengirim', err instanceof Error ? err.message : undefined);
+      // Preserve conversion result so user does not lose work on send error
+      pushToast('error', 'Pengiriman gagal (hasil konversi dipertahankan)', err instanceof Error ? err.message : undefined);
     } finally {
       setIsSending(false);
-    }
-  };
-
-  const handleSaveAndOpenWa = () => {
-    if (!result) return;
-    const phone = normalizeWhatsAppPhone(countryCode, phoneNumber);
-    if (!phone.valid || !phone.waMeUrl) {
-      pushToast('error', 'Nomor tujuan tidak valid', 'Masukkan minimal 8 digit nomor WhatsApp.');
-      return;
-    }
-
-    const a = document.createElement('a');
-    a.href = result.mp4DownloadUrl;
-    a.download = `sonic-sticker-${result.jobId.slice(0, 8)}.mp4`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-
-    window.open(phone.waMeUrl, '_blank', 'noopener,noreferrer');
-    pushToast('success', 'File MP4 disimpan & chat dibuka', `Lampirkan file di chat ${phone.formatted}.`);
-  };
-
-  const handleNativeShare = async () => {
-    if (!result || typeof navigator.share !== 'function') return;
-    try {
-      const resp = await fetch(result.mp4Url);
-      const blob = await resp.blob();
-      const file = new File([blob], `sonic-sticker-${result.jobId.slice(0, 8)}.mp4`, { type: 'video/mp4' });
-      if (navigator.canShare && !navigator.canShare({ files: [file] })) {
-        pushToast('info', 'Browser belum mendukung share file langsung', 'Gunakan tombol Simpan .MP4.');
-        return;
-      }
-      await navigator.share({ title: 'Sonic Sticker', files: [file] });
-    } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        pushToast('error', 'Gagal membuka menu berbagi');
-      }
-    }
-  };
-
-  const handleSaveBackendUrl = async () => {
-    setStoredBackendUrl(backendUrlDraft);
-    const ok = await checkBackendAvailable();
-    setBackendAvailable(ok);
-    if (ok) {
-      void api.getWaStatus().then(setWaState).catch(() => {});
-      pushToast('success', 'Terhubung ke server WhatsApp');
-    } else {
-      pushToast('error', 'Server tidak merespons', 'Pastikan URL backend Node.js aktif dan mengizinkan CORS.');
     }
   };
 
@@ -274,6 +202,7 @@ export function App() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Header
+        waState={waState}
         isBusy={isConverting || isSending}
         hasAnyMedia={Boolean(visualFile || audioFile || result)}
         onLoadDemo={() => void handleLoadDemo()}
@@ -290,6 +219,12 @@ export function App() {
               config={visualConfig}
               onSelectFile={(f) => {
                 setVisualFile(f);
+                const vid = f.type.startsWith('video/') || /\.(mp4|webm|mov|gif|mkv|avi)$/i.test(f.name);
+                setVisualConfig((prev) => ({
+                  ...prev,
+                  stickerMode: vid ? 'animated' : 'static',
+                }));
+                setAudioConfig((prev) => ({ ...prev, useVideoAudio: vid && !audioFile }));
                 setResult(null);
               }}
               onChangeConfig={(next) => {
@@ -301,6 +236,7 @@ export function App() {
             <AudioCard
               audioFile={audioFile}
               isVideoVisual={isVideoVisual}
+              maxDurationSec={visualConfig.durationSec}
               config={audioConfig}
               onSelectFile={(f) => {
                 setAudioFile(f);
@@ -314,8 +250,6 @@ export function App() {
           </div>
 
           <ResultSendCard
-            backendAvailable={backendAvailable}
-            backendUrlDraft={backendUrlDraft}
             canConvert={canConvert}
             isConverting={isConverting}
             isSending={isSending}
@@ -324,14 +258,10 @@ export function App() {
             groups={groups}
             resolvedChannel={resolvedChannel}
             targetType={targetType}
-            countryCode={countryCode}
             phoneNumber={phoneNumber}
             selectedGroupJid={selectedGroupJid}
             channelInput={channelInput}
-            onChangeBackendUrlDraft={setBackendUrlDraft}
-            onSaveBackendUrl={() => void handleSaveBackendUrl()}
             onChangeTargetType={setTargetType}
-            onChangeCountryCode={setCountryCode}
             onChangePhoneNumber={setPhoneNumber}
             onChangeGroupJid={setSelectedGroupJid}
             onChangeChannelInput={(val) => {
@@ -342,9 +272,9 @@ export function App() {
               if (visualFile) void runConvert(visualFile, audioFile, visualConfig, audioConfig);
             }}
             onSendSoundSticker={() => void handleSendSoundSticker()}
-            onSaveAndOpenWa={handleSaveAndOpenWa}
-            onNativeShare={() => void handleNativeShare()}
             onConnectWa={() => void api.connectWa().catch((e) => pushToast('error', 'Gagal koneksi WA', String(e)))}
+            onDisconnectWa={() => void api.disconnectWa()}
+            onLogoutWa={() => void api.logoutWa()}
             onRequestPairingCode={async (p) => {
               try {
                 const { code } = await api.requestPairingCode(p);
@@ -354,7 +284,6 @@ export function App() {
                 return null;
               }
             }}
-            onLogoutWa={() => void api.logoutWa()}
             onLoadGroups={() =>
               void api
                 .listGroups()

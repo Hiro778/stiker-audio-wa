@@ -28,13 +28,12 @@ const RETRY_DELAY_MS = 3000;
 const RESTART_DELAY_MS = 1000;
 
 export type WaPhase = 'disconnected' | 'connecting' | 'qr' | 'connected';
+export type TargetType = 'self' | 'contact' | 'group' | 'channel';
 
 export interface WaSentRecord {
   messageId: string;
-  targetJid: string;
-  targetType: 'self' | 'contact' | 'group' | 'channel';
+  targetType: TargetType;
   targetLabel: string;
-  isSelf: boolean;
   isAnimated: boolean;
   durationSec: number;
   sentAt: string;
@@ -43,7 +42,7 @@ export interface WaSentRecord {
 export interface WaPublicState {
   phase: WaPhase;
   qrDataUrl: string;
-  user: { id: string; selfJid: string; name: string } | null;
+  user: { name: string; maskedAccount: string } | null;
   hasSavedSession: boolean;
   lastError: string;
   history: WaSentRecord[];
@@ -65,6 +64,12 @@ export interface ChannelInfo {
   canPost: boolean;
 }
 
+function maskDigits(raw: string): string {
+  const d = raw.replace(/\D/g, '');
+  if (d.length < 6) return '***';
+  return `+${d.slice(0, 4)}-****-${d.slice(-4)}`;
+}
+
 export function parseChannelInput(raw: string): { type: 'jid' | 'invite'; key: string } | null {
   const s = String(raw || '').trim();
   if (!s) return null;
@@ -82,33 +87,35 @@ export function parseChannelInput(raw: string): { type: 'jid' | 'invite'; key: s
 }
 
 export function normalizeTargetDescriptor(params: {
-  targetJid?: string;
+  targetType: TargetType;
   targetPhone?: string;
+  targetJid?: string;
   selfJid?: string;
-} = {}): { jid: string; targetType: 'self' | 'contact' | 'group' | 'channel' } {
-  const { targetJid = '', targetPhone = '', selfJid = '' } = params;
-  const explicitJid = String(targetJid || '').trim();
-  if (explicitJid) {
-    if (explicitJid.endsWith('@g.us')) return { jid: explicitJid, targetType: 'group' };
-    if (explicitJid.endsWith('@newsletter')) return { jid: explicitJid, targetType: 'channel' };
-    if (explicitJid.endsWith('@s.whatsapp.net') || explicitJid.endsWith('@lid')) {
-      return {
-        jid: explicitJid,
-        targetType: selfJid && explicitJid === selfJid ? 'self' : 'contact',
-      };
-    }
-    throw new AppError(400, 'INVALID_TARGET_JID', 'Format JID tujuan tidak valid.');
-  }
+}): { jid: string; targetType: TargetType } {
+  const { targetType, targetPhone = '', targetJid = '', selfJid = '' } = params;
 
-  const rawTarget = String(targetPhone || '').trim();
-  if (!rawTarget) {
-    if (!selfJid) throw new AppError(400, 'SELF_JID_MISSING', 'JID diri sendiri belum tersedia.');
+  if (targetType === 'self') {
+    if (!selfJid) throw new AppError(400, 'SELF_JID_MISSING', 'JID akun sendiri belum tersedia.');
     return { jid: selfJid, targetType: 'self' };
   }
-  if (rawTarget.endsWith('@g.us')) return { jid: rawTarget, targetType: 'group' };
-  if (rawTarget.endsWith('@newsletter')) return { jid: rawTarget, targetType: 'channel' };
 
-  let digits = rawTarget.replace(/\D/g, '');
+  if (targetType === 'group') {
+    const jid = String(targetJid || '').trim();
+    if (!jid.endsWith('@g.us')) {
+      throw new AppError(400, 'INVALID_GROUP_JID', 'Pilih grup WhatsApp atau masukkan JID grup valid (@g.us).');
+    }
+    return { jid, targetType: 'group' };
+  }
+
+  if (targetType === 'channel') {
+    const jid = String(targetJid || '').trim();
+    if (!jid.endsWith('@newsletter')) {
+      throw new AppError(400, 'INVALID_CHANNEL_JID', 'Verifikasi link saluran atau masukkan JID saluran valid (@newsletter).');
+    }
+    return { jid, targetType: 'channel' };
+  }
+
+  let digits = String(targetPhone || '').replace(/\D/g, '');
   if (digits.startsWith('0')) {
     digits = `62${digits.slice(1)}`;
   }
@@ -116,14 +123,10 @@ export function normalizeTargetDescriptor(params: {
     throw new AppError(
       400,
       'INVALID_PHONE_NUMBER',
-      'Nomor tujuan tidak valid. Kosongkan untuk Message Yourself, atau masukkan nomor 8–15 digit (misal 62812... / 0812...).',
+      'Nomor kontak tidak valid (harus 8–15 digit dengan kode negara, misal 62812... atau 0812...).',
     );
   }
-  const jid = `${digits}@s.whatsapp.net`;
-  return {
-    jid,
-    targetType: selfJid && jid === selfJid ? 'self' : 'contact',
-  };
+  return { jid: `${digits}@s.whatsapp.net`, targetType: 'contact' };
 }
 
 type BaileysSocket = ReturnType<typeof makeWASocket>;
@@ -138,9 +141,10 @@ export class WhatsAppLocalClient {
   private readonly authDir: string;
   private sock: BaileysSocket | null = null;
   private authState: Awaited<ReturnType<typeof useMultiFileAuthState>>['state'] | null = null;
+  private selfJid = '';
   private phase: WaPhase = 'disconnected';
   private qrDataUrl = '';
-  private user: { id: string; selfJid: string; name: string } | null = null;
+  private user: { name: string; maskedAccount: string } | null = null;
   private lastError = '';
   private history: WaSentRecord[] = [];
   private listeners = new Set<(state: WaPublicState) => void>();
@@ -160,6 +164,7 @@ export class WhatsAppLocalClient {
   getState(): WaPublicState {
     return {
       phase: this.phase,
+      // Only expose transient pairing QR image while waiting for scan; never expose raw qrText or auth credentials
       qrDataUrl: this.phase === 'qr' ? this.qrDataUrl : '',
       user: this.user,
       hasSavedSession: this.hasSavedSession(),
@@ -285,11 +290,10 @@ export class WhatsAppLocalClient {
         this.retryCount = 0;
         this.qrDataUrl = '';
         this.lastError = '';
-        const selfJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : '';
+        this.selfJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : '';
         this.user = {
-          id: sock.user?.id || '',
-          selfJid,
-          name: sock.user?.name || '',
+          name: sock.user?.name || 'WhatsApp Linked',
+          maskedAccount: maskDigits(this.selfJid),
         };
         this.phase = 'connected';
         this.emit();
@@ -301,6 +305,7 @@ export class WhatsAppLocalClient {
         const errMsg = lastDisconnect?.error?.message || '';
         this.sock = null;
         this.qrDataUrl = '';
+        this.selfJid = '';
 
         if (this.manualDisconnect) {
           this.phase = 'disconnected';
@@ -312,7 +317,7 @@ export class WhatsAppLocalClient {
           this.clearAuthDir();
           this.user = null;
           this.phase = 'disconnected';
-          this.lastError = 'Sesi WhatsApp keluar. Hubungkan ulang jika ingin mengirim langsung.';
+          this.lastError = 'Sesi WhatsApp keluar (logged out). Scan ulang QR untuk menghubungkan.';
           this.emit();
           return;
         }
@@ -320,7 +325,7 @@ export class WhatsAppLocalClient {
         if (statusCode === DisconnectReason.connectionReplaced) {
           this.user = null;
           this.phase = 'disconnected';
-          this.lastError = 'Sesi digantikan perangkat lain (440).';
+          this.lastError = 'Sesi digantikan perangkat lain (440 connectionReplaced).';
           this.emit();
           return;
         }
@@ -402,6 +407,7 @@ export class WhatsAppLocalClient {
     }
     this.clearAuthDir();
     this.user = null;
+    this.selfJid = '';
     this.lastError = '';
     this.phase = 'disconnected';
     this.emit();
@@ -427,7 +433,7 @@ export class WhatsAppLocalClient {
       throw new AppError(503, 'SOCKET_NOT_READY', 'Socket WhatsApp belum siap.');
     }
     if (this.authState?.creds?.registered) {
-      throw new AppError(400, 'SESSION_REGISTERED', 'Sesi sudah terdaftar. Logout jika ingin tautkan ulang.');
+      throw new AppError(400, 'SESSION_REGISTERED', 'Sesi sudah terdaftar. Klik Logout & Unlink jika ingin tautkan ulang.');
     }
     const rawCode = await this.sock.requestPairingCode(digits);
     return rawCode.length === 8 ? `${rawCode.slice(0, 4)}-${rawCode.slice(4)}` : rawCode;
@@ -435,7 +441,7 @@ export class WhatsAppLocalClient {
 
   async listGroups(): Promise<GroupSummary[]> {
     if (!this.sock || this.phase !== 'connected') {
-      throw new AppError(409, 'WA_NOT_CONNECTED', 'Hubungkan WhatsApp dulu sebelum memuat daftar grup.');
+      throw new AppError(409, 'WA_NOT_CONNECTED', 'Hubungkan WhatsApp terlebih dahulu sebelum memuat daftar grup.');
     }
     const raw = await this.sock.groupFetchAllParticipating();
     return Object.values(raw || {})
@@ -450,7 +456,7 @@ export class WhatsAppLocalClient {
 
   async resolveChannel(rawInput: string): Promise<ChannelInfo> {
     if (!this.sock || this.phase !== 'connected') {
-      throw new AppError(409, 'WA_NOT_CONNECTED', 'Hubungkan WhatsApp dulu sebelum mengecek saluran.');
+      throw new AppError(409, 'WA_NOT_CONNECTED', 'Hubungkan WhatsApp terlebih dahulu sebelum mengecek saluran.');
     }
     const parsed = parseChannelInput(rawInput);
     if (!parsed) {
@@ -510,38 +516,32 @@ export class WhatsAppLocalClient {
     oggPath: string;
     isAnimated: boolean;
     durationSec: number;
+    targetType: TargetType;
     targetPhone?: string;
     targetJid?: string;
     targetLabel?: string;
   }): Promise<WaSentRecord> {
-    if (!this.sock || this.phase !== 'connected' || !this.sock.user?.id) {
-      throw new AppError(409, 'WA_NOT_CONNECTED', 'WhatsApp belum terhubung. Klik Hubungkan WA terlebih dahulu.');
+    if (!this.sock || this.phase !== 'connected' || !this.selfJid) {
+      throw new AppError(409, 'WA_NOT_CONNECTED', 'WhatsApp belum terhubung. Hubungkan QR atau Kode Pairing dulu.');
     }
 
-    const selfJid = jidNormalizedUser(this.sock.user.id);
-    let resolved: { jid: string; targetType: 'self' | 'contact' | 'group' | 'channel' };
-    let resolvedLabel = String(params.targetLabel || '').trim();
+    const resolved = normalizeTargetDescriptor({
+      targetType: params.targetType,
+      targetPhone: params.targetPhone,
+      targetJid: params.targetJid,
+      selfJid: this.selfJid,
+    });
 
-    if (!params.targetJid && /whatsapp\.com\/channel\//i.test(String(params.targetPhone || ''))) {
-      const ch = await this.resolveChannel(params.targetPhone!);
-      if (ch.role === 'SUBSCRIBER' || ch.role === 'GUEST') {
-        throw new AppError(
-          403,
-          'CHANNEL_FORBIDDEN',
-          `Akun berstatus ${ch.role} di saluran "${ch.name}" — hanya OWNER atau ADMIN yang bisa mengirim.`,
-        );
+    let finalJid = resolved.jid;
+    if (resolved.targetType === 'contact') {
+      const check = await this.sock.onWhatsApp(finalJid);
+      const valid = Array.isArray(check) ? check.find((c) => c.exists) : undefined;
+      if (!valid?.jid) {
+        throw new AppError(404, 'RECIPIENT_NOT_ON_WHATSAPP', 'Nomor tujuan tidak terdaftar di WhatsApp.');
       }
-      resolved = { jid: ch.jid, targetType: 'channel' };
-      if (!resolvedLabel) resolvedLabel = ch.name;
-    } else {
-      resolved = normalizeTargetDescriptor({
-        targetJid: params.targetJid,
-        targetPhone: params.targetPhone,
-        selfJid,
-      });
+      finalJid = valid.jid;
     }
 
-    const finalJid = resolved.jid;
     const isNewsletter = finalJid.endsWith('@newsletter');
     const uploadOpts = isNewsletter
       ? { upload: this.sock.waUploadToServer, jid: finalJid }
@@ -553,8 +553,11 @@ export class WhatsAppLocalClient {
       uploadOpts,
     );
 
-    const stickerMsg = stickerMedia.stickerMessage!;
-    const audioMsg = audioMedia.audioMessage!;
+    const stickerMsg = stickerMedia.stickerMessage;
+    const audioMsg = audioMedia.audioMessage;
+    if (!stickerMsg || !audioMsg) {
+      throw new AppError(500, 'MEDIA_UPLOAD_FAILED', 'Gagal mengunggah payload WebP/Opus ke server WhatsApp.');
+    }
 
     stickerMsg.width = 512;
     stickerMsg.height = 512;
@@ -586,12 +589,15 @@ export class WhatsAppLocalClient {
 
     this.sock.sendPresenceUpdate('unavailable').catch(() => {});
 
+    const displayLabel =
+      resolved.targetType === 'self'
+        ? 'Message Yourself'
+        : params.targetLabel?.trim() || (resolved.targetType === 'contact' ? maskDigits(finalJid) : finalJid);
+
     const record: WaSentRecord = {
       messageId,
-      targetJid: finalJid,
       targetType: resolved.targetType,
-      targetLabel: resolvedLabel,
-      isSelf: finalJid === selfJid,
+      targetLabel: displayLabel,
       isAnimated: Boolean(params.isAnimated),
       durationSec: audioMsg.seconds,
       sentAt: new Date().toISOString(),

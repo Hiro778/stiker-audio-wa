@@ -5,6 +5,7 @@ import type { AudioConfig, AudioMode } from '../types/sonic';
 interface AudioCardProps {
   audioFile: File | null;
   isVideoVisual: boolean;
+  maxDurationSec: number;
   config: AudioConfig;
   onSelectFile: (file: File) => void;
   onChangeConfig: (next: AudioConfig) => void;
@@ -15,6 +16,7 @@ const CROP_PRESETS = [3, 5, 10, 15];
 export function AudioCard({
   audioFile,
   isVideoVisual,
+  maxDurationSec,
   config,
   onSelectFile,
   onChangeConfig,
@@ -85,8 +87,8 @@ export function AudioCard({
         onChangeConfig({
           ...config,
           useVideoAudio: false,
-          startTime: 0,
-          endTime: dur,
+          audioStartSec: 0,
+          audioEndSec: Math.min(dur, maxDurationSec),
         });
       } catch {
         const probe = document.createElement('audio');
@@ -96,7 +98,12 @@ export function AudioCard({
           const dur = Number(probe.duration.toFixed(2));
           setTotalDuration(dur);
           setPeaks(Array.from({ length: 72 }, (_, idx) => 0.3 + ((idx * 17) % 60) / 100));
-          onChangeConfig({ ...config, useVideoAudio: false, startTime: 0, endTime: dur });
+          onChangeConfig({
+            ...config,
+            useVideoAudio: false,
+            audioStartSec: 0,
+            audioEndSec: Math.min(dur, maxDurationSec),
+          });
         };
       }
     })();
@@ -120,8 +127,9 @@ export function AudioCard({
     if (peaks.length === 0 || totalDuration <= 0) return;
 
     const isCrop = config.audioMode === 'crop';
-    const selStartX = isCrop ? (config.startTime / totalDuration) * w : 0;
-    const selEndX = isCrop ? (config.endTime / totalDuration) * w : w;
+    const effEnd = isCrop ? config.audioEndSec : Math.min(totalDuration, maxDurationSec);
+    const selStartX = isCrop ? (config.audioStartSec / totalDuration) * w : 0;
+    const selEndX = (effEnd / totalDuration) * w;
 
     ctx.fillStyle = 'rgba(229, 160, 61, 0.14)';
     ctx.fillRect(selStartX, 0, Math.max(2, selEndX - selStartX), h);
@@ -158,7 +166,7 @@ export function AudioCard({
       ctx.lineTo(px, h);
       ctx.stroke();
     }
-  }, [peaks, totalDuration, config, isPlaying, playheadSec]);
+  }, [peaks, totalDuration, config, maxDurationSec, isPlaying, playheadSec]);
 
   function stopPlayback() {
     if (sourceNodeRef.current) {
@@ -183,8 +191,8 @@ export function AudioCard({
       return;
     }
 
-    const startOffset = config.audioMode === 'crop' ? config.startTime : 0;
-    const endOffset = config.audioMode === 'crop' ? config.endTime : totalDuration;
+    const startOffset = config.audioMode === 'crop' ? config.audioStartSec : 0;
+    const endOffset = config.audioMode === 'crop' ? config.audioEndSec : Math.min(totalDuration, maxDurationSec);
     const playDur = Math.max(0.2, endOffset - startOffset);
 
     const decoded = decodedBufferRef.current;
@@ -286,11 +294,11 @@ export function AudioCard({
     const sec = pointerToSec(e.clientX, e.currentTarget);
     const a = waveDragRef.current.anchorSec;
     const s = Math.min(a, sec);
-    const end = Math.max(s + 0.3, Math.max(a, sec));
+    const cappedEnd = Math.min(totalDuration, s + 15, Math.max(s + 0.5, Math.max(a, sec)));
     onChangeConfig({
       ...config,
-      startTime: Number(s.toFixed(2)),
-      endTime: Number(Math.min(totalDuration, end).toFixed(2)),
+      audioStartSec: Number(s.toFixed(2)),
+      audioEndSec: Number(cappedEnd.toFixed(2)),
     });
   };
 
@@ -302,12 +310,16 @@ export function AudioCard({
     onChangeConfig({
       ...config,
       audioMode: mode,
-      ...(mode === 'full' && totalDuration > 0 ? { startTime: 0, endTime: totalDuration } : {}),
+      ...(mode === 'full' && totalDuration > 0
+        ? { audioStartSec: 0, audioEndSec: Math.min(totalDuration, maxDurationSec) }
+        : {}),
     });
   };
 
   const selectedDur =
-    config.audioMode === 'full' ? totalDuration : Math.max(0, config.endTime - config.startTime);
+    config.audioMode === 'full'
+      ? Math.min(totalDuration, maxDurationSec)
+      : Math.max(0, config.audioEndSec - config.audioStartSec);
 
   return (
     <section className="studio-panel rounded-2xl p-5 space-y-5">
@@ -315,10 +327,10 @@ export function AudioCard({
         <div>
           <h2 className="text-lg font-semibold text-[var(--text-primary)] flex items-baseline gap-2.5">
             <span className="font-mono text-xs font-semibold text-[var(--accent-amber)] tabular-nums">02</span>
-            <span>Audio & Edit Suara</span>
+            <span>Audio & Edit Suara (OGG/Opus Mono 48kHz)</span>
           </h2>
           <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            Pakai Full Audio atau potong bagian tertentu (maks. 15 detik untuk Sound Sticker WA).
+            Gunakan audio asli video atau unggah/rekam MP3, WAV, OGG, M4A terpisah.
           </p>
         </div>
 
@@ -342,7 +354,7 @@ export function AudioCard({
 
           <label className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-sm font-semibold text-[var(--text-primary)] hover:border-[var(--accent-amber)] transition-colors cursor-pointer">
             <Upload className="h-4 w-4 text-[var(--accent-amber)]" />
-            <span>{audioFile ? 'Ganti Audio' : 'Pilih Audio'}</span>
+            <span>{audioFile ? 'Ganti Audio' : 'Upload Audio'}</span>
             <input
               type="file"
               accept=".mp3,.wav,.ogg,.m4a,.opus,.aac,audio/*"
@@ -364,64 +376,81 @@ export function AudioCard({
       )}
 
       {isVideoVisual && (
-        <button
-          type="button"
-          onClick={() => onChangeConfig({ ...config, useVideoAudio: !config.useVideoAudio })}
-          className={`w-full min-h-11 flex items-center justify-between rounded-xl border px-4 text-sm font-medium transition-colors cursor-pointer ${
-            config.useVideoAudio
-              ? 'border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] text-[var(--text-primary)]'
-              : 'border-[var(--border-line)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <span className="inline-flex items-center gap-2">
-            <Film className="h-4 w-4 text-[var(--accent-amber)]" />
-            Gunakan suara asli dari video stiker
-          </span>
-          <span className="font-mono text-xs uppercase">{config.useVideoAudio ? 'Aktif' : 'Nonaktif'}</span>
-        </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => onChangeConfig({ ...config, useVideoAudio: true })}
+            className={`min-h-11 flex items-center justify-between rounded-xl border px-4 text-sm font-medium transition-colors cursor-pointer ${
+              config.useVideoAudio
+                ? 'border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] text-[var(--text-primary)]'
+                : 'border-[var(--border-line)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <Film className="h-4 w-4 text-[var(--accent-amber)]" />
+              Audio Asli Video
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeConfig({ ...config, useVideoAudio: false })}
+            className={`min-h-11 flex items-center justify-between rounded-xl border px-4 text-sm font-medium transition-colors cursor-pointer ${
+              !config.useVideoAudio
+                ? 'border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] text-[var(--text-primary)]'
+                : 'border-[var(--border-line)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
+            }`}
+          >
+            <span>Audio Terpisah (Upload/Mic)</span>
+          </button>
+        </div>
       )}
 
-      <div className="space-y-2">
-        <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-          Mode Durasi Audio
-        </span>
+      {/* Mode Durasi Audio */}
+      {!config.useVideoAudio && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => setAudioMode('full')}
-            className={`min-h-11 rounded-xl border px-4 py-2.5 text-left transition-colors cursor-pointer ${
+            className={`min-h-11 rounded-xl border px-4 py-2 text-left transition-colors cursor-pointer ${
               config.audioMode === 'full'
                 ? 'border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] text-[var(--text-primary)]'
-                : 'border-[var(--border-line)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                : 'border-[var(--border-line)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
             }`}
           >
-            <div className="text-sm font-semibold">Full Audio (Utuh)</div>
-            <div className="text-xs text-[var(--text-muted)]">Pakai seluruh durasi suara tanpa crop manual</div>
+            <div className="text-sm font-semibold">Full Audio (sesuai batas durasi)</div>
+            <div className="text-xs text-[var(--text-muted)]">Ambil dari awal hingga maks. {maxDurationSec}s</div>
           </button>
 
           <button
             type="button"
             onClick={() => setAudioMode('crop')}
-            className={`min-h-11 rounded-xl border px-4 py-2.5 text-left transition-colors cursor-pointer ${
+            className={`min-h-11 rounded-xl border px-4 py-2 text-left transition-colors cursor-pointer ${
               config.audioMode === 'crop'
                 ? 'border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] text-[var(--text-primary)]'
-                : 'border-[var(--border-line)] bg-[var(--bg-inset)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                : 'border-[var(--border-line)] bg-[var(--bg-inset)] text-[var(--text-secondary)]'
             }`}
           >
-            <div className="text-sm font-semibold">Potong Audio (Crop)</div>
-            <div className="text-xs text-[var(--text-muted)]">Seret waveform untuk pilih detik awal–akhir</div>
+            <div className="text-sm font-semibold">Potong Audio (Trim Waveform)</div>
+            <div className="text-xs text-[var(--text-muted)]">Pilih bagian suara awal–akhir secara presisi</div>
           </button>
         </div>
-      </div>
+      )}
 
+      {/* Waveform Stage */}
       <div className="studio-inset rounded-xl p-3.5 space-y-2">
-        {!audioFile ? (
-          <div className="h-24 flex flex-col items-center justify-center text-center">
-            <p className="text-sm font-medium text-[var(--text-secondary)]">
-              {config.useVideoAudio ? 'Memakai track suara dari video stiker' : 'Belum ada file atau rekaman suara'}
-            </p>
+        {config.useVideoAudio ? (
+          <div className="h-20 flex flex-col items-center justify-center text-center">
+            <p className="text-sm font-medium text-[var(--text-secondary)]">Menggunakan audio asli dari video</p>
             <p className="text-xs text-[var(--text-muted)] mt-1">
-              Format: MP3, WAV, OGG, M4A (otomatis dikonversi ke Ogg/Opus mono 48kHz).
+              Potong titik mulai & durasi melalui pengaturan Visual Stiker di atas.
+            </p>
+          </div>
+        ) : !audioFile ? (
+          <div className="h-20 flex flex-col items-center justify-center text-center">
+            <p className="text-sm font-medium text-[var(--text-secondary)]">Belum ada file atau rekaman audio</p>
+            <p className="text-xs text-[var(--text-muted)] mt-1">
+              Dikonversi otomatis ke mono OGG/Opus 48 kHz untuk Sound Sticker WhatsApp.
             </p>
           </div>
         ) : (
@@ -439,7 +468,7 @@ export function AudioCard({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)] font-mono tabular-nums">
               <span className="truncate max-w-[240px]">{audioFile.name}</span>
               <span>
-                Durasi dipakai: {selectedDur.toFixed(2)} dtk / {totalDuration.toFixed(2)} dtk
+                Dipakai: {selectedDur.toFixed(2)}s / {totalDuration.toFixed(2)}s
               </span>
             </div>
           </>
@@ -448,29 +477,30 @@ export function AudioCard({
 
       {audioFallbackUrl && <audio ref={fallbackAudioRef} src={audioFallbackUrl} onEnded={stopPlayback} className="hidden" />}
 
-      {audioFile && (
+      {audioFile && !config.useVideoAudio && (
         <div className="space-y-4">
-          {config.audioMode === 'crop' && totalDuration > 0.3 && (
+          {config.audioMode === 'crop' && totalDuration > 0.5 && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1.5 text-xs">
                   <div className="flex justify-between">
                     <span className="font-semibold uppercase tracking-wider text-[var(--text-muted)]">Mulai</span>
                     <span className="font-mono text-[var(--text-primary)] tabular-nums">
-                      {config.startTime.toFixed(2)}s
+                      {config.audioStartSec.toFixed(2)}s
                     </span>
                   </div>
                   <input
                     type="range"
                     aria-label="Waktu mulai audio"
                     min={0}
-                    max={Math.max(0, totalDuration - 0.3)}
+                    max={Math.max(0, totalDuration - 0.5)}
                     step={0.05}
-                    value={config.startTime}
+                    value={config.audioStartSec}
                     onChange={(e) => {
                       const s = Number(e.target.value);
-                      const nextEnd = Math.max(s + 0.3, config.endTime);
-                      onChangeConfig({ ...config, startTime: s, endTime: Number(Math.min(totalDuration, nextEnd).toFixed(2)) });
+                      const maxEnd = Math.min(totalDuration, s + 15);
+                      const nextEnd = Math.min(maxEnd, Math.max(s + 0.5, config.audioEndSec));
+                      onChangeConfig({ ...config, audioStartSec: s, audioEndSec: Number(nextEnd.toFixed(2)) });
                     }}
                     className="h-2 w-full accent-[var(--accent-amber)] cursor-pointer"
                   />
@@ -480,20 +510,21 @@ export function AudioCard({
                   <div className="flex justify-between">
                     <span className="font-semibold uppercase tracking-wider text-[var(--text-muted)]">Selesai</span>
                     <span className="font-mono text-[var(--text-primary)] tabular-nums">
-                      {config.endTime.toFixed(2)}s
+                      {config.audioEndSec.toFixed(2)}s
                     </span>
                   </div>
                   <input
                     type="range"
                     aria-label="Waktu selesai audio"
-                    min={0.3}
+                    min={0.5}
                     max={totalDuration}
                     step={0.05}
-                    value={config.endTime}
+                    value={config.audioEndSec}
                     onChange={(e) => {
                       const end = Number(e.target.value);
-                      const nextStart = Math.min(config.startTime, end - 0.3);
-                      onChangeConfig({ ...config, startTime: Number(Math.max(0, nextStart).toFixed(2)), endTime: end });
+                      const minStart = Math.max(0, end - 15);
+                      const nextStart = Math.max(minStart, Math.min(config.audioStartSec, end - 0.5));
+                      onChangeConfig({ ...config, audioStartSec: Number(nextStart.toFixed(2)), audioEndSec: end });
                     }}
                     className="h-2 w-full accent-[var(--accent-amber)] cursor-pointer"
                   />
@@ -507,8 +538,8 @@ export function AudioCard({
                     key={sec}
                     type="button"
                     onClick={() => {
-                      const end = Math.min(totalDuration, Number((config.startTime + sec).toFixed(2)));
-                      onChangeConfig({ ...config, endTime: end });
+                      const end = Math.min(totalDuration, Number((config.audioStartSec + sec).toFixed(2)));
+                      onChangeConfig({ ...config, audioEndSec: end });
                     }}
                     className="min-h-11 rounded-lg border border-[var(--border-line)] bg-[var(--bg-inset)] px-3 text-xs font-mono font-medium text-[var(--text-secondary)] hover:border-[var(--accent-amber)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
@@ -530,7 +561,7 @@ export function AudioCard({
               ) : (
                 <Play className="h-4 w-4 text-[var(--accent-amber)]" />
               )}
-              <span>{isPlaying ? 'Pause' : 'Putar Audio'}</span>
+              <span>{isPlaying ? 'Pause' : 'Play / Preview Audio'}</span>
             </button>
 
             <label className="flex flex-1 min-w-[180px] max-w-xs items-center gap-3 text-xs">

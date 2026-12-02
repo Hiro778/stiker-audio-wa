@@ -5,8 +5,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import multer from 'multer';
 import { z } from 'zod';
 import { config } from '../config.js';
-import { buildSoundStickerBundle } from '../services/media.js';
-import type { WhatsAppLocalClient } from '../services/waClient.js';
+import { buildSoundStickerAssets } from '../services/media.js';
+import type { TargetType, WhatsAppLocalClient } from '../services/waClient.js';
 import { AppError, toErrorPayload } from '../utils/errors.js';
 import {
   assertValidJobId,
@@ -18,22 +18,25 @@ import {
 } from '../utils/tempStore.js';
 
 const ConvertBodySchema = z.object({
-  cropMode: z.enum(['contain', 'cover', 'circle', 'rounded']).default('contain'),
+  stickerMode: z.enum(['auto', 'static', 'animated']).default('auto'),
+  cropMode: z.enum(['contain', 'center', 'top', 'bottom', 'left', 'right', 'rounded', 'circle']).default('contain'),
   scale: z.coerce.number().min(0.2).max(3).default(1),
   offsetX: z.coerce.number().min(-256).max(256).default(0),
   offsetY: z.coerce.number().min(-256).max(256).default(0),
-  backdrop: z.enum(['dark', 'light']).default('dark'),
+  visualStartSec: z.coerce.number().min(0).default(0),
+  durationSec: z.coerce.number().min(1).max(15).default(5),
+  fps: z.coerce.number().min(10).max(30).default(15),
+  maxKb: z.coerce.number().min(0).max(4096).default(config.DEFAULT_MAX_WEBP_KB),
   audioMode: z.enum(['full', 'crop']).default('full'),
-  startTime: z.coerce.number().min(0).optional(),
-  endTime: z.coerce.number().min(0).optional(),
+  audioStartSec: z.coerce.number().min(0).default(0),
+  audioEndSec: z.coerce.number().min(0).optional(),
   volume: z.coerce.number().min(0.1).max(2.5).default(1),
-  fps: z.coerce.number().min(10).max(24).default(15),
-  maxKb: z.coerce.number().min(150).max(2048).default(config.DEFAULT_MAX_WEBP_KB),
   useVideoAudio: z.enum(['true', 'false']).optional(),
 });
 
 const SendBodySchema = z.object({
   jobId: z.string(),
+  targetType: z.enum(['self', 'contact', 'group', 'channel']),
   targetPhone: z.string().optional().default(''),
   targetJid: z.string().optional().default(''),
   targetLabel: z.string().optional().default(''),
@@ -86,7 +89,6 @@ export function createApiRouter(waClient: WhatsAppLocalClient): express.Router {
       service: 'sonic-sticker',
       waPhase: waClient.getState().phase,
       maxStickerDurationSec: config.MAX_STICKER_DURATION_SEC,
-      maxFullMp4Sec: config.MAX_FULL_MP4_SEC,
     });
   });
 
@@ -180,48 +182,44 @@ export function createApiRouter(waClient: WhatsAppLocalClient): express.Router {
 
         const useVideoAudio = parsed.data.useVideoAudio === 'true';
         if (!useVideoAudio && !audioFile) {
-          throw new AppError(400, 'AUDIO_REQUIRED', 'Pilih audio, rekam suara, atau pakai suara dari video.');
+          throw new AppError(400, 'AUDIO_REQUIRED', 'Pilih file audio, rekam suara, atau gunakan suara video.');
         }
 
         const { jobId, dir } = await createJobDir();
         try {
-          const result = await buildSoundStickerBundle({
+          const result = await buildSoundStickerAssets({
             visualPath: visualFile.path,
             audioPath: audioFile?.path,
             useVideoAudio,
             outDir: dir,
+            stickerMode: parsed.data.stickerMode,
             cropMode: parsed.data.cropMode,
             scale: parsed.data.scale,
             offsetX: parsed.data.offsetX,
             offsetY: parsed.data.offsetY,
-            backdrop: parsed.data.backdrop,
-            audioMode: parsed.data.audioMode,
-            startTime: parsed.data.startTime,
-            endTime: parsed.data.endTime,
-            volume: parsed.data.volume,
+            visualStartSec: parsed.data.visualStartSec,
+            durationSec: parsed.data.durationSec,
             fps: parsed.data.fps,
             maxKb: parsed.data.maxKb,
+            audioMode: parsed.data.audioMode,
+            audioStartSec: parsed.data.audioStartSec,
+            audioEndSec: parsed.data.audioEndSec,
+            volume: parsed.data.volume,
           });
 
           const ts = Date.now();
           res.json({
             jobId,
             webpUrl: `/api/jobs/${jobId}/sticker.webp?t=${ts}`,
-            webpDownloadUrl: `/api/jobs/${jobId}/sticker.webp?download=1&t=${ts}`,
             audioUrl: `/api/jobs/${jobId}/audio.ogg?t=${ts}`,
-            audioDownloadUrl: `/api/jobs/${jobId}/audio.ogg?download=1&t=${ts}`,
-            mp4Url: `/api/jobs/${jobId}/combined.mp4?t=${ts}`,
-            mp4DownloadUrl: `/api/jobs/${jobId}/combined.mp4?download=1&t=${ts}`,
             webpSizeBytes: result.webpSizeBytes,
             audioSizeBytes: result.audioSizeBytes,
-            mp4SizeBytes: result.mp4SizeBytes,
             isAnimated: result.isAnimated,
-            stickerDurationSec: result.stickerDurationSec,
-            fullDurationSec: result.fullDurationSec,
+            durationSec: result.durationSec,
             fpsUsed: result.fpsUsed,
             maxKb: result.maxKb,
+            profileUsed: result.profileUsed,
             overLimit: result.overLimit,
-            audioMode: result.audioMode,
           });
         } catch (err) {
           await cleanupJob(jobId);
@@ -240,29 +238,25 @@ export function createApiRouter(waClient: WhatsAppLocalClient): express.Router {
       const jobId = assertValidJobId(String(req.params.jobId ?? ''));
       const asset = String(req.params.asset ?? '');
 
-      const assetMap: Record<string, { file: string; mime: string; downloadExt: string }> = {
-        'sticker.webp': { file: 'sticker.webp', mime: 'image/webp', downloadExt: 'webp' },
-        'audio.ogg': { file: 'audio.ogg', mime: 'audio/ogg', downloadExt: 'ogg' },
-        'combined.mp4': { file: 'combined.mp4', mime: 'video/mp4', downloadExt: 'mp4' },
+      const assetMap: Record<string, { file: string; mime: string }> = {
+        'sticker.webp': { file: 'sticker.webp', mime: 'image/webp' },
+        'audio.ogg': { file: 'audio.ogg', mime: 'audio/ogg' },
       };
 
       const meta = assetMap[asset];
       if (!meta) {
-        throw new AppError(404, 'ASSET_NOT_FOUND', 'Aset tidak ditemukan.');
+        throw new AppError(404, 'ASSET_NOT_FOUND', 'Aset preview tidak ditemukan.');
       }
 
       const filePath = path.join(getJobDir(jobId), meta.file);
       try {
         await fs.access(filePath);
       } catch {
-        throw new AppError(404, 'ASSET_NOT_FOUND', 'File belum dibuat atau sudah dibersihkan.');
+        throw new AppError(404, 'ASSET_NOT_FOUND', 'File hasil belum dibuat atau sudah kedaluwarsa.');
       }
 
       res.setHeader('Content-Type', meta.mime);
       res.setHeader('Cache-Control', 'no-store');
-      if (req.query.download === '1') {
-        res.setHeader('Content-Disposition', `attachment; filename="sonic-sticker-${jobId.slice(0, 8)}.${meta.downloadExt}"`);
-      }
       res.sendFile(filePath);
     }),
   );
@@ -281,27 +275,41 @@ export function createApiRouter(waClient: WhatsAppLocalClient): express.Router {
     asyncRoute(async (req, res) => {
       const parsed = SendBodySchema.safeParse(req.body ?? {});
       if (!parsed.success) {
-        throw new AppError(400, 'INVALID_SEND_BODY', 'jobId diperlukan untuk mengirim stiker.');
+        throw new AppError(400, 'INVALID_SEND_BODY', 'Pilih tujuan pengiriman dan pastikan jobId valid.');
       }
+
       const jobId = assertValidJobId(parsed.data.jobId);
       const dir = getJobDir(jobId);
       const webpPath = path.join(dir, 'sticker.webp');
       const oggPath = path.join(dir, 'audio.ogg');
+      const metaPath = path.join(dir, 'meta.json');
 
-      let webpBuf: Buffer;
+      let isAnimated = false;
+      let durationSec = 5;
       try {
-        webpBuf = await fs.readFile(webpPath);
+        const webpBuf = await fs.readFile(webpPath);
         await fs.access(oggPath);
+        isAnimated = webpBuf.includes(Buffer.from('ANIM', 'ascii'));
+        try {
+          const metaRaw = JSON.parse(await fs.readFile(metaPath, 'utf8')) as {
+            isAnimated?: boolean;
+            durationSec?: number;
+          };
+          if (typeof metaRaw.isAnimated === 'boolean') isAnimated = metaRaw.isAnimated;
+          if (typeof metaRaw.durationSec === 'number') durationSec = metaRaw.durationSec;
+        } catch {
+          // Use binary header fallback
+        }
       } catch {
-        throw new AppError(404, 'STICKER_NOT_READY', 'Konversi stiker & audio terlebih dahulu sebelum mengirim.');
+        throw new AppError(404, 'STICKER_NOT_READY', 'Konversi & preview stiker terlebih dahulu sebelum mengirim.');
       }
 
-      const isAnimated = webpBuf.includes(Buffer.from('ANIM', 'ascii'));
       const record = await waClient.sendSoundSticker({
         webpPath,
         oggPath,
         isAnimated,
-        durationSec: 5,
+        durationSec,
+        targetType: parsed.data.targetType as TargetType,
         targetPhone: parsed.data.targetPhone,
         targetJid: parsed.data.targetJid,
         targetLabel: parsed.data.targetLabel,

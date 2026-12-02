@@ -3,27 +3,24 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createAppServer } from '../src/app.js';
-import { config } from '../src/config.js';
-import { buildSoundStickerBundle } from '../src/services/media.js';
-import { probeMedia, runFfmpeg } from '../src/utils/mediaExec.js';
-import { cleanupJob, createJobDir, sweepExpiredTempJobs } from '../src/utils/tempStore.js';
+import { assertValidOggOpusMono, assertValidWebp, buildSoundStickerAssets } from '../src/services/media.js';
+import { runFfmpeg } from '../src/utils/mediaExec.js';
+import { cleanupJob, createJobDir } from '../src/utils/tempStore.js';
 
-describe('media bundle & HTTP /api/convert', () => {
+describe('Sound Sticker media pipeline & local API', () => {
   let jobId: string;
   let dir: string;
   let samplePng: string;
-  let animWebp: string;
-  let shortMp4: string;
-  let longWav: string;
-  let medWav: string;
+  let videoWithAudio: string;
+  let silentVideo: string;
+  let separateWav: string;
 
   beforeAll(async () => {
     ({ jobId, dir } = await createJobDir());
     samplePng = path.join(dir, 'sample.png');
-    animWebp = path.join(dir, 'anim.webp');
-    shortMp4 = path.join(dir, 'short.mp4');
-    longWav = path.join(dir, 'long-12s.wav');
-    medWav = path.join(dir, 'med-35s.wav');
+    videoWithAudio = path.join(dir, 'av.mp4');
+    silentVideo = path.join(dir, 'silent.mp4');
+    separateWav = path.join(dir, 'tone.wav');
 
     await sharp({
       create: { width: 640, height: 480, channels: 4, background: { r: 229, g: 160, b: 61, alpha: 1 } },
@@ -31,111 +28,157 @@ describe('media bundle & HTTP /api/convert', () => {
       .png()
       .toFile(samplePng);
 
-    await runFfmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc=s=256x256:d=1.2', '-c:v', 'libwebp_anim', '-loop', '0', animWebp]);
-    await runFfmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc=s=320x240:d=1.2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', shortMp4]);
-    await runFfmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-ac', '2', '-ar', '44100', longWav]);
-    await runFfmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=580:duration=3.5', '-ac', '2', '-ar', '44100', medWav]);
+    await runFfmpeg([
+      '-y',
+      '-f', 'lavfi', '-i', 'testsrc=s=320x240:d=3',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest',
+      videoWithAudio,
+    ]);
+
+    await runFfmpeg([
+      '-y',
+      '-f', 'lavfi', '-i', 'testsrc=s=320x240:d=2.5',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-an',
+      silentVideo,
+    ]);
+
+    await runFfmpeg(['-y', '-f', 'lavfi', '-i', 'sine=frequency=580:duration=4', '-ac', '2', '-ar', '44100', separateWav]);
   });
 
   afterAll(async () => {
     await cleanupJob(jobId);
   });
 
-  it('builds WebP + mono OGG + MP4 from PNG + 12s WAV in full audio mode', async () => {
-    const outDir = path.join(dir, 'out-full');
-    const res = await buildSoundStickerBundle({
+  it('builds static WebP + mono OGG/Opus for still image + separate audio (no MP4 output)', async () => {
+    const outDir = path.join(dir, 'out-static');
+    const res = await buildSoundStickerAssets({
       visualPath: samplePng,
-      audioPath: longWav,
+      audioPath: separateWav,
       outDir,
+      stickerMode: 'static',
       cropMode: 'rounded',
-      audioMode: 'full',
+      audioMode: 'crop',
+      audioStartSec: 0.5,
+      audioEndSec: 2.5,
     });
 
     expect(res.isAnimated).toBe(false);
-    expect(res.fullDurationSec).toBeGreaterThanOrEqual(11.5);
-    expect(res.stickerDurationSec).toBeGreaterThanOrEqual(11.5);
+    expect(res.durationSec).toBeGreaterThanOrEqual(1.8);
+    expect(res.durationSec).toBeLessThanOrEqual(2.3);
+    await assertValidWebp(res.webpPath, false);
+    await assertValidOggOpusMono(res.audioPath);
 
-    const oggBuf = await fs.readFile(res.audioPath);
-    expect(oggBuf.subarray(0, 4).toString('ascii')).toBe('OggS');
-    const mp4Probe = await probeMedia(res.mp4Path);
-    expect(mp4Probe.streams.some((s) => s.codec_type === 'video' && s.width === 512)).toBe(true);
-    expect(mp4Probe.streams.some((s) => s.codec_type === 'audio')).toBe(true);
+    const files = await fs.readdir(outDir);
+    expect(files.some((f) => f.endsWith('.mp4'))).toBe(false);
   });
 
-  it('handles crop mode, animated WebP, and short MP4 video <= 495 KB WebP', async () => {
-    const outCrop = path.join(dir, 'out-crop');
-    const cropRes = await buildSoundStickerBundle({
-      visualPath: animWebp,
-      audioPath: longWav,
-      outDir: outCrop,
-      cropMode: 'contain',
-      audioMode: 'crop',
-      startTime: 0.5,
-      endTime: 2.5,
-      volume: 1.2,
+  it('builds animated WebP + mono OGG/Opus for video with original audio and video with separate audio', async () => {
+    const outOrig = path.join(dir, 'out-vid-orig');
+    const origRes = await buildSoundStickerAssets({
+      visualPath: videoWithAudio,
+      useVideoAudio: true,
+      outDir: outOrig,
+      stickerMode: 'animated',
+      cropMode: 'center',
+      durationSec: 2.5,
+      fps: 15,
+      maxKb: 495,
     });
-    expect(cropRes.isAnimated).toBe(true);
-    expect(cropRes.stickerDurationSec).toBeLessThanOrEqual(2.3);
-    expect(cropRes.webpSizeBytes).toBeLessThanOrEqual(495 * 1024);
+    expect(origRes.isAnimated).toBe(true);
+    expect(origRes.webpSizeBytes).toBeLessThanOrEqual(495 * 1024);
+    await assertValidWebp(origRes.webpPath, true);
+    await assertValidOggOpusMono(origRes.audioPath);
 
-    const outVideo = path.join(dir, 'out-video');
-    const vidRes = await buildSoundStickerBundle({
-      visualPath: shortMp4,
-      audioPath: medWav,
-      outDir: outVideo,
-      cropMode: 'cover',
-      audioMode: 'full',
+    const outSep = path.join(dir, 'out-vid-sep');
+    const sepRes = await buildSoundStickerAssets({
+      visualPath: silentVideo,
+      audioPath: separateWav,
+      useVideoAudio: false,
+      outDir: outSep,
+      stickerMode: 'animated',
+      cropMode: 'contain',
+      durationSec: 3,
+      fps: 12,
+      maxKb: 495,
     });
-    expect(vidRes.isAnimated).toBe(true);
-    expect(vidRes.webpSizeBytes).toBeLessThanOrEqual(495 * 1024);
+    expect(sepRes.isAnimated).toBe(true);
+    expect(sepRes.webpSizeBytes).toBeLessThanOrEqual(495 * 1024);
+    await assertValidWebp(sepRes.webpPath, true);
+    await assertValidOggOpusMono(sepRes.audioPath);
   }, 20_000);
 
-  it('serves /api/convert, /api/jobs/*, /api/status and resists expired temp sweep', async () => {
+  it('rejects silent video when useVideoAudio=true and rejects forcing animated mode on still PNG', async () => {
+    await expect(
+      buildSoundStickerAssets({
+        visualPath: silentVideo,
+        useVideoAudio: true,
+        outDir: path.join(dir, 'err-silent'),
+      }),
+    ).rejects.toMatchObject({ code: 'AUDIO_STREAM_MISSING' });
+
+    await expect(
+      buildSoundStickerAssets({
+        visualPath: samplePng,
+        audioPath: separateWav,
+        stickerMode: 'animated',
+        outDir: path.join(dir, 'err-static'),
+      }),
+    ).rejects.toMatchObject({ code: 'STATIC_IMAGE_NOT_ANIMATED' });
+  });
+
+  it('serves sanitized /api/status, /api/convert, /api/jobs/* and rejects /api/send when disconnected', async () => {
     const { httpServer, waClient } = await createAppServer({ authDir: path.join(dir, 'auth') });
-    await new Promise<void>((resolve) => httpServer.listen(0, resolve));
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
 
-    const { dir: staleDir } = await createJobDir();
     let createdJobId: string | null = null;
-
     try {
-      const oldDate = new Date(Date.now() - 120_000);
-      await fs.utimes(staleDir, oldDate, oldDate);
-      await sweepExpiredTempJobs(60_000);
-      await expect(fs.access(staleDir)).rejects.toThrow();
-      expect((await fs.stat(config.UPLOADS_DIR)).isDirectory()).toBe(true);
-
       const addr = httpServer.address() as { port: number };
-      const statusRes = await fetch(`http://127.0.0.1:${addr.port}/api/status`);
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      const statusRes = await fetch(`${base}/api/status`);
       expect(statusRes.status).toBe(200);
-      const statusJson = (await statusRes.json()) as { phase: string };
+      const statusJson = (await statusRes.json()) as Record<string, unknown>;
       expect(statusJson.phase).toBe('disconnected');
+      expect(statusJson).not.toHaveProperty('qrText');
+      expect(statusJson).not.toHaveProperty('creds');
 
       const fd = new FormData();
       fd.append('visual', new Blob([await fs.readFile(samplePng)], { type: 'image/png' }), 'sample.png');
-      fd.append('audio', new Blob([await fs.readFile(medWav)], { type: 'audio/wav' }), 'med.wav');
-      fd.append('audioMode', 'full');
+      fd.append('audio', new Blob([await fs.readFile(separateWav)], { type: 'audio/wav' }), 'tone.wav');
+      fd.append('stickerMode', 'static');
+      fd.append('durationSec', '3');
 
-      const convRes = await fetch(`http://127.0.0.1:${addr.port}/api/convert`, { method: 'POST', body: fd });
+      const convRes = await fetch(`${base}/api/convert`, { method: 'POST', body: fd });
       expect(convRes.status).toBe(200);
       const convJson = (await convRes.json()) as {
         jobId: string;
         webpUrl: string;
         audioUrl: string;
-        mp4DownloadUrl: string;
+        isAnimated: boolean;
       };
       createdJobId = convJson.jobId;
+      expect(convJson.isAnimated).toBe(false);
 
-      const webpRes = await fetch(`http://127.0.0.1:${addr.port}${convJson.webpUrl}`);
+      const webpRes = await fetch(`${base}${convJson.webpUrl}`);
       expect(webpRes.status).toBe(200);
       expect(webpRes.headers.get('content-type')).toBe('image/webp');
 
-      const oggRes = await fetch(`http://127.0.0.1:${addr.port}${convJson.audioUrl}`);
+      const oggRes = await fetch(`${base}${convJson.audioUrl}`);
       expect(oggRes.status).toBe(200);
       expect(oggRes.headers.get('content-type')).toBe('audio/ogg');
 
-      const mp4Res = await fetch(`http://127.0.0.1:${addr.port}${convJson.mp4DownloadUrl}`);
-      expect(mp4Res.status).toBe(200);
-      expect(mp4Res.headers.get('content-type')).toBe('video/mp4');
+      // Sending while disconnected must return explicit error (never fake success or fallback)
+      const sendRes = await fetch(`${base}/api/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jobId: convJson.jobId, targetType: 'self' }),
+      });
+      expect(sendRes.status).toBe(409);
+
+      // Verify converted assets are preserved after failed send
+      const retryWebp = await fetch(`${base}${convJson.webpUrl}`);
+      expect(retryWebp.status).toBe(200);
     } finally {
       if (createdJobId) await cleanupJob(createdJobId);
       await waClient.disconnect();

@@ -1,52 +1,47 @@
-export type CropMode = 'contain' | 'cover' | 'circle' | 'rounded';
+export type CropMode = 'contain' | 'center' | 'top' | 'bottom' | 'left' | 'right' | 'rounded' | 'circle';
+export type StickerMode = 'auto' | 'static' | 'animated';
 export type AudioMode = 'full' | 'crop';
-export type BackdropTone = 'dark' | 'light';
-export type TargetType = 'contact' | 'self' | 'group' | 'channel';
+export type TargetType = 'self' | 'contact' | 'group' | 'channel';
 export type WaPhase = 'disconnected' | 'connecting' | 'qr' | 'connected';
 
 export interface VisualConfig {
+  stickerMode: StickerMode;
   cropMode: CropMode;
   scale: number;
   offsetX: number;
   offsetY: number;
-  backdrop: BackdropTone;
+  visualStartSec: number;
+  durationSec: number;
+  fps: number;
+  maxKb: number;
 }
 
 export interface AudioConfig {
   audioMode: AudioMode;
-  startTime: number;
-  endTime: number;
+  audioStartSec: number;
+  audioEndSec: number;
   volume: number;
   useVideoAudio: boolean;
 }
 
 export interface ConvertResponse {
   jobId: string;
-  sourceEngine: 'server' | 'browser-wasm';
   webpUrl: string;
-  webpDownloadUrl: string;
   audioUrl: string;
-  audioDownloadUrl: string;
-  mp4Url: string;
-  mp4DownloadUrl: string;
   webpSizeBytes: number;
   audioSizeBytes: number;
-  mp4SizeBytes: number;
   isAnimated: boolean;
-  stickerDurationSec: number;
-  fullDurationSec: number;
+  durationSec: number;
   fpsUsed: number;
   maxKb: number;
+  profileUsed: string;
   overLimit: boolean;
-  audioMode: AudioMode;
 }
 
 export interface WaSentRecord {
   messageId: string;
-  targetJid: string;
   targetType: TargetType;
   targetLabel: string;
-  isSelf: boolean;
   isAnimated: boolean;
   durationSec: number;
   sentAt: string;
@@ -55,7 +50,7 @@ export interface WaSentRecord {
 export interface WaPublicState {
   phase: WaPhase;
   qrDataUrl: string;
-  user: { id: string; selfJid: string; name: string } | null;
+  user: { name: string; maskedAccount: string } | null;
   hasSavedSession: boolean;
   lastError: string;
   history: WaSentRecord[];

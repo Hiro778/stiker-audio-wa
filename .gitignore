@@ -1,8 +1,36 @@
+# Dependencies
 node_modules/
 dist/
-.env
+
+# WhatsApp session credentials & keys (NEVER commit!)
+auth/
 server/.auth/
+*creds*.json
+*session*
+*.db
+*.sqlite*
+
+# Local temporary uploads & generated media
+tmp/
 server/temp/
-client/public/ffmpeg/
+preview-out/
+*.mp4
+*.mov
+*.webm
+*.mkv
+*.avi
+*.mp3
+*.wav
+*.ogg
+*.m4a
+*.webp
+
+# Environment & logs
+.env
+.env.*
+!.env.example
 *.log
+
+# OS / Editor
 .DS_Store
+Thumbs.db
